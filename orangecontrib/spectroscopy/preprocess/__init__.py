@@ -44,6 +44,7 @@ from orangecontrib.spectroscopy.preprocess.utils import (
     PreprocessException,
     linear_baseline,
 )
+from pySNOM.images import RotatePhase as PySNOMRotatePhaseConstant
 from pySNOM.spectra import RotatePhase as PySNOMRotatePhase
 
 
@@ -413,12 +414,16 @@ class RotatePhaseFeature(SelectColumn):
 
 
 class _RotatePhaseCommon(CommonDomainOrderUnknowns):
-    def __init__(self, degree, wn_ref, domain):
+    def __init__(self, degree, wn_ref, constant_shift, domain):
         super().__init__(domain)
         self.degree = degree
         self.wn_ref = wn_ref
+        self.constant_shift = constant_shift
 
     def transformed(self, y, wavenumbers):
+        if self.constant_shift:
+            # spectra.RotatePhase only supports constant shifts from pySNOM 0.3.2
+            return PySNOMRotatePhaseConstant(degree=self.degree).transform(y)
         return PySNOMRotatePhase(degree=self.degree, wn_ref=self.wn_ref).transform(
             y, wavenumbers
         )
@@ -428,33 +433,40 @@ class _RotatePhaseCommon(CommonDomainOrderUnknowns):
             super().__eq__(other)
             and self.degree == other.degree
             and self.wn_ref == other.wn_ref
+            and self.constant_shift == other.constant_shift
         )
 
     def __hash__(self):
-        return hash((super().__hash__(), self.degree, self.wn_ref))
+        return hash((super().__hash__(), self.degree, self.wn_ref, self.constant_shift))
 
 
 class RotatePhase(Preprocess):
     """
-    Rotate phase spectra (in radians) by an angle proportional to the wavenumber.
-    The output is wrapped to [-pi, pi].
+    Rotate phase spectra (in radians) by an angle proportional to the wavenumber
+    or by a constant angle. The output is wrapped to [-pi, pi].
 
     Parameters
     ----------
     degree : float
-        Rotation angle (in degrees) at the reference wavenumber.
+        Rotation angle (in degrees): at the reference wavenumber or, if
+        constant_shift is set, at all wavenumbers.
     wn_ref : float
-        Reference wavenumber; must not be zero.
+        Reference wavenumber; must not be zero. Ignored if constant_shift is set.
+    constant_shift : bool
+        Rotate by the same angle at all wavenumbers.
     """
 
-    def __init__(self, degree=0.0, wn_ref=1000.0):
+    def __init__(self, degree=0.0, wn_ref=1000.0, constant_shift=False):
         self.degree = degree
         self.wn_ref = wn_ref
+        self.constant_shift = constant_shift
 
     def __call__(self, data):
-        if self.wn_ref == 0:
+        if not self.constant_shift and self.wn_ref == 0:
             raise PreprocessException("Reference wavenumber must not be zero")
-        common = _RotatePhaseCommon(self.degree, self.wn_ref, data.domain)
+        common = _RotatePhaseCommon(
+            self.degree, self.wn_ref, self.constant_shift, data.domain
+        )
         atts = [
             a.copy(compute_value=RotatePhaseFeature(i, common))
             for i, a in enumerate(data.domain.attributes)

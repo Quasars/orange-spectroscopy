@@ -22,6 +22,7 @@ class TestRotatePhaseEditor(PreprocessorEditorTest):
         self.assertIsInstance(p, RotatePhase)
         self.assertEqual(p.degree, 0.0)
         self.assertEqual(p.wn_ref, 1000.0)
+        self.assertFalse(p.constant_shift)
 
     def test_basic(self):
         self.editor.degree = 42.5
@@ -46,10 +47,32 @@ class TestRotatePhaseEditor(PreprocessorEditorTest):
         self.assertEqual(self.widget.curveplot.markings, [self.editor.wn_ref_line.line])
 
     def test_set_parameters(self):
-        params = {"degree": -15.5, "wn_ref": 2000.0}
+        params = {"degree": -15.5, "wn_ref": 2000.0, "constant_shift": True}
         self.editor.setParameters(params)
         self.assertEqual(self.editor.parameters(), params)
+        self.assertFalse(self.editor.wn_ref_line.isEnabled())
         self.assertEqual(self.editor.wn_ref_line.line.value(), 2000.0)
+
+    def test_set_parameters_without_constant_shift(self):
+        # workflows saved before the option was added
+        self.editor.setParameters({"degree": 10.0, "wn_ref": 2000.0})
+        self.assertFalse(self.editor.constant_shift)
+        self.assertTrue(self.editor.wn_ref_line.isEnabled())
+
+    def test_constant_shift(self):
+        line = self.editor.wn_ref_line
+        self.editor.activateOptions()
+        self.editor.constant_cb.click()
+        self.assertFalse(line.isEnabled())
+        self.assertEqual(self.widget.curveplot.markings, [])
+        p = self.commit_get_preprocessor()
+        self.assertIs(p.constant_shift, True)
+
+        self.editor.constant_cb.click()
+        self.assertTrue(line.isEnabled())
+        self.assertEqual(self.widget.curveplot.markings, [line.line])
+        p = self.commit_get_preprocessor()
+        self.assertIs(p.constant_shift, False)
 
     def test_zero_wavenumber_shows_error(self):
         self.editor.degree = 10.0

@@ -9,7 +9,7 @@ from orangecontrib.spectroscopy.widgets.preprocessors.utils import BaseEditorOra
 
 class RotatePhaseEditor(BaseEditorOrange):
     """
-    Wavenumber-dependent phase rotation.
+    Wavenumber-dependent or constant phase rotation.
     """
 
     DEFAULT_DEGREE = 0.0
@@ -23,6 +23,7 @@ class RotatePhaseEditor(BaseEditorOrange):
         self.controlArea.setLayout(QVBoxLayout())
 
         self.degree = self.DEFAULT_DEGREE
+        self.constant_shift = False
 
         form = QFormLayout()
         self.degree_spin = gui.doubleSpin(
@@ -36,6 +37,16 @@ class RotatePhaseEditor(BaseEditorOrange):
         )
         form.addRow("Degree", self.degree_spin)
 
+        self.constant_cb = gui.checkBox(
+            None,
+            self,
+            "constant_shift",
+            "Constant shift",
+            tooltip="Rotate by the same angle at all wavenumbers.",
+            callback=self._constant_shift_changed,
+        )
+        form.addRow(self.constant_cb)
+
         self.wn_ref_line = XPosLineEdit(label="Reference")
         self.wn_ref_line.set_default(self.DEFAULT_WN_REF)
         self.wn_ref_line.position = self.DEFAULT_WN_REF
@@ -47,12 +58,24 @@ class RotatePhaseEditor(BaseEditorOrange):
 
     def activateOptions(self):
         self.parent_widget.curveplot.clear_markings()
+        if self.constant_shift:
+            return  # the reference is not used
         self.wn_ref_line.line.report = self.parent_widget.curveplot
         self.parent_widget.curveplot.add_marking(self.wn_ref_line.line)
+
+    def _adapt_ui(self):
+        self.wn_ref_line.setEnabled(not self.constant_shift)
+
+    def _constant_shift_changed(self):
+        self._adapt_ui()
+        self.activateOptions()
+        self.edited.emit()
 
     def setParameters(self, params):
         self.degree = params.get("degree", self.DEFAULT_DEGREE)
         self.wn_ref_line.position = params.get("wn_ref", self.DEFAULT_WN_REF)
+        self.constant_shift = bool(params.get("constant_shift", False))
+        self._adapt_ui()
 
     def parameters(self):
         parameters = super().parameters()
@@ -63,7 +86,10 @@ class RotatePhaseEditor(BaseEditorOrange):
     def createinstance(cls, params):
         degree = float(params.get("degree", cls.DEFAULT_DEGREE))
         wn_ref = float(params.get("wn_ref", cls.DEFAULT_WN_REF))
-        return RotatePhasePreprocess(degree=degree, wn_ref=wn_ref)
+        constant_shift = bool(params.get("constant_shift", False))
+        return RotatePhasePreprocess(
+            degree=degree, wn_ref=wn_ref, constant_shift=constant_shift
+        )
 
 
 preprocess_editors.register(RotatePhaseEditor, 126)

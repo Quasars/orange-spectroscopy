@@ -490,7 +490,10 @@ class TestLinearBaseline(unittest.TestCase, TestCommonIndpSamplesMixin):
 
 
 class TestRotatePhase(unittest.TestCase, TestCommonIndpSamplesMixin):
-    preprocessors = [RotatePhase(degree=30.0, wn_ref=1500.0)]
+    preprocessors = [
+        RotatePhase(degree=30.0, wn_ref=1500.0),
+        RotatePhase(degree=30.0, constant_shift=True),
+    ]
     data = SMALL_COLLAGEN
 
     def test_simple(self):
@@ -507,6 +510,14 @@ class TestRotatePhase(unittest.TestCase, TestCommonIndpSamplesMixin):
             out.X, [[3.0 + np.pi / 2 - 2 * np.pi, 3.0 - np.pi]]
         )
 
+    def test_constant_shift(self):
+        data = build_spec_table(np.array([500.0, 1000.0, 2000.0]), [[0.0, 0.1, 3.0]])
+        # wn_ref is ignored, so zero is allowed
+        out = RotatePhase(degree=90.0, wn_ref=0.0, constant_shift=True)(data)
+        np.testing.assert_almost_equal(
+            out.X, [[np.pi / 2, np.pi / 2 + 0.1, 3.0 - 3 * np.pi / 2]]
+        )
+
     def test_unknowns_stay_in_place(self):
         data = build_spec_table(np.array([1000.0, 2000.0, 3000.0]), [[0, np.nan, 0]])
         out = RotatePhase(degree=10.0, wn_ref=1000.0)(data)
@@ -520,8 +531,10 @@ class TestRotatePhase(unittest.TestCase, TestCommonIndpSamplesMixin):
         p1 = RotatePhase(degree=10.0, wn_ref=1000.0)(self.data)
         p2 = RotatePhase(degree=20.0, wn_ref=1000.0)(self.data)
         p3 = RotatePhase(degree=10.0, wn_ref=2000.0)(self.data)
+        p4 = RotatePhase(degree=10.0, wn_ref=1000.0, constant_shift=True)(self.data)
         self.assertNotEqual(p1.domain, p2.domain)
         self.assertNotEqual(p1.domain, p3.domain)
+        self.assertNotEqual(p1.domain, p4.domain)
 
         s1 = RotatePhase(degree=10.0, wn_ref=1000.0)(self.data)
         self.assertEqual(p1.domain, s1.domain)
