@@ -423,13 +423,37 @@ class _RotatePhaseCommon(CommonDomainOrderUnknowns):
             y, wavenumbers
         )
 
+    def __eq__(self, other):
+        return (
+            super().__eq__(other)
+            and self.degree == other.degree
+            and self.wn_ref == other.wn_ref
+        )
+
+    def __hash__(self):
+        return hash((super().__hash__(), self.degree, self.wn_ref))
+
 
 class RotatePhase(Preprocess):
+    """
+    Rotate phase spectra (in radians) by an angle proportional to the wavenumber.
+    The output is wrapped to [-pi, pi].
+
+    Parameters
+    ----------
+    degree : float
+        Rotation angle (in degrees) at the reference wavenumber.
+    wn_ref : float
+        Reference wavenumber; must not be zero.
+    """
+
     def __init__(self, degree=0.0, wn_ref=1000.0):
         self.degree = degree
         self.wn_ref = wn_ref
 
     def __call__(self, data):
+        if self.wn_ref == 0:
+            raise PreprocessException("Reference wavenumber must not be zero")
         common = _RotatePhaseCommon(self.degree, self.wn_ref, data.domain)
         atts = [
             a.copy(compute_value=RotatePhaseFeature(i, common))

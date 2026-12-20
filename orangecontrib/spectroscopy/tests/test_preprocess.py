@@ -8,7 +8,7 @@ from Orange.classification import RandomForestLearner
 from Orange.data import Table
 from Orange.evaluation import TestOnTestData, AUC
 
-from orangecontrib.spectroscopy.data import getx
+from orangecontrib.spectroscopy.data import build_spec_table, getx
 from orangecontrib.spectroscopy.preprocess import (
     Absorbance,
     Transmittance,
@@ -28,6 +28,7 @@ from orangecontrib.spectroscopy.preprocess import (
     NormalizePhaseReference,
     SpSubtract,
     MNFDenoising,
+    RotatePhase,
 )
 from orangecontrib.spectroscopy.preprocess.concaverubberband import (
     ConcaveRubberbandBaseline,
@@ -486,6 +487,45 @@ class TestLinearBaseline(unittest.TestCase, TestCommonIndpSamplesMixin):
         data = Table.from_numpy(None, [[1, 5, 1]])
         i = LinearBaseline(zero_points=[0, 2.000000001])(data)
         np.testing.assert_almost_equal(i.X, [[0, 4, 0]])
+
+
+class TestRotatePhase(unittest.TestCase, TestCommonIndpSamplesMixin):
+    preprocessors = [RotatePhase(degree=30.0, wn_ref=1500.0)]
+    data = SMALL_COLLAGEN
+
+    def test_simple(self):
+        data = build_spec_table(np.array([500.0, 1000.0, 2000.0]), [[0.0, 0.1, -0.1]])
+        out = RotatePhase(degree=90.0, wn_ref=1000.0)(data)
+        np.testing.assert_almost_equal(
+            out.X, [[np.pi / 4, np.pi / 2 + 0.1, np.pi - 0.1]]
+        )
+
+    def test_wraps(self):
+        data = build_spec_table(np.array([1000.0, 2000.0]), [[3.0, 3.0]])
+        out = RotatePhase(degree=90.0, wn_ref=1000.0)(data)
+        np.testing.assert_almost_equal(
+            out.X, [[3.0 + np.pi / 2 - 2 * np.pi, 3.0 - np.pi]]
+        )
+
+    def test_unknowns_stay_in_place(self):
+        data = build_spec_table(np.array([1000.0, 2000.0, 3000.0]), [[0, np.nan, 0]])
+        out = RotatePhase(degree=10.0, wn_ref=1000.0)(data)
+        np.testing.assert_almost_equal(out.X, np.deg2rad([[10, np.nan, 30]]))
+
+    def test_zero_reference(self):
+        with self.assertRaises(PreprocessException):
+            RotatePhase(degree=10.0, wn_ref=0.0)(self.data)
+
+    def test_eq(self):
+        p1 = RotatePhase(degree=10.0, wn_ref=1000.0)(self.data)
+        p2 = RotatePhase(degree=20.0, wn_ref=1000.0)(self.data)
+        p3 = RotatePhase(degree=10.0, wn_ref=2000.0)(self.data)
+        self.assertNotEqual(p1.domain, p2.domain)
+        self.assertNotEqual(p1.domain, p3.domain)
+
+        s1 = RotatePhase(degree=10.0, wn_ref=1000.0)(self.data)
+        self.assertEqual(p1.domain, s1.domain)
+        self.assertEqual(hash(p1.domain), hash(s1.domain))
 
 
 class TestNormalize(unittest.TestCase, TestCommonIndpSamplesMixin):

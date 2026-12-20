@@ -32,6 +32,32 @@ class TestRotatePhaseEditor(PreprocessorEditorTest):
         self.assertEqual(p.degree, 42.5)
         self.assertEqual(p.wn_ref, 1234.0)
 
+    def test_clear_wavenumber(self):
+        self.editor.wn_ref_line.position = 1234.0
+        edit = self.editor.wn_ref_line.edit
+        edit.clear()
+        edit.editingFinished.emit()
+        p = self.commit_get_preprocessor()
+        self.assertEqual(p.wn_ref, 1000.0)
+
+    def test_activate_options_shows_line(self):
+        self.editor.activateOptions()
+        self.editor.activateOptions()  # repeated calls should not duplicate it
+        self.assertEqual(self.widget.curveplot.markings, [self.editor.wn_ref_line.line])
+
+    def test_set_parameters(self):
+        params = {"degree": -15.5, "wn_ref": 2000.0}
+        self.editor.setParameters(params)
+        self.assertEqual(self.editor.parameters(), params)
+        self.assertEqual(self.editor.wn_ref_line.line.value(), 2000.0)
+
+    def test_zero_wavenumber_shows_error(self):
+        self.editor.degree = 10.0
+        self.editor.wn_ref_line.position = 0.0
+        self.editor.edited.emit()
+        self.wait_for_preview()
+        self.assertTrue(self.editor.Error.exception.is_shown())
+
 
 if __name__ == "__main__":
     unittest.main()

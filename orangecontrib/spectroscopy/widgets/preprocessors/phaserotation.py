@@ -4,13 +4,17 @@ from Orange.widgets import gui
 from orangecontrib.spectroscopy.preprocess import RotatePhase as RotatePhasePreprocess
 from orangecontrib.spectroscopy.widgets.gui import XPosLineEdit
 from orangecontrib.spectroscopy.widgets.preprocessors.registry import preprocess_editors
-from orangecontrib.spectroscopy.widgets.preprocessors.utils import (
-    BaseEditorOrange,
-    PreviewMinMaxMixin,
-)
+from orangecontrib.spectroscopy.widgets.preprocessors.utils import BaseEditorOrange
 
 
-class RotatePhaseEditor(BaseEditorOrange, PreviewMinMaxMixin):
+class RotatePhaseEditor(BaseEditorOrange):
+    """
+    Wavenumber-dependent phase rotation.
+    """
+
+    DEFAULT_DEGREE = 0.0
+    DEFAULT_WN_REF = 1000.0
+
     name = "Rotate Phase"
     qualname = "orangecontrib.infrared.rotatephase"
 
@@ -18,8 +22,7 @@ class RotatePhaseEditor(BaseEditorOrange, PreviewMinMaxMixin):
         super().__init__(parent, **kwargs)
         self.controlArea.setLayout(QVBoxLayout())
 
-        self.degree = 0.0
-        self.wn_ref = 1000.0
+        self.degree = self.DEFAULT_DEGREE
 
         form = QFormLayout()
         self.degree_spin = gui.doubleSpin(
@@ -32,56 +35,35 @@ class RotatePhaseEditor(BaseEditorOrange, PreviewMinMaxMixin):
             callback=self.edited.emit,
         )
         form.addRow("Degree", self.degree_spin)
-        self.wn_ref_line = None
 
-        self.preview_data = None
-        form.addRow("Wavenumber", self.add_wn_selection_ui())
+        self.wn_ref_line = XPosLineEdit(label="Reference")
+        self.wn_ref_line.set_default(self.DEFAULT_WN_REF)
+        self.wn_ref_line.position = self.DEFAULT_WN_REF
+        self.wn_ref_line.edited.connect(self.edited)
+        self.wn_ref_line.focusIn.connect(self.activateOptions)
+        form.addRow("Wavenumber", self.wn_ref_line)
+
         self.controlArea.layout().addLayout(form)
-
 
     def activateOptions(self):
         self.parent_widget.curveplot.clear_markings()
-        if (
-            self.wn_ref_line
-            and self.wn_ref_line.line not in self.parent_widget.curveplot.markings
-        ):
-            self.wn_ref_line.line.report = self.parent_widget.curveplot
-            self.parent_widget.curveplot.add_marking(self.wn_ref_line.line)
-
-    def add_wn_selection_ui(self):
-        linelayout = gui.hBox(self)
-        pmin, pmax = self.preview_min_max()
-        e = XPosLineEdit(label="")
-        e.set_default((pmin + pmax) / 2)
-        linelayout.layout().addWidget(e)
-        e.edited.connect(self.edited)
-        e.focusIn.connect(self.activateOptions)
-        self.wn_ref_line = e
-        return linelayout
+        self.wn_ref_line.line.report = self.parent_widget.curveplot
+        self.parent_widget.curveplot.add_marking(self.wn_ref_line.line)
 
     def setParameters(self, params):
-        self.degree = params.get("degree", 0.0)
-        self.wn_ref = params.get("wn_ref", self.wn_ref)
-        if self.wn_ref_line is not None:
-            self.wn_ref_line.position = self.wn_ref
+        self.degree = params.get("degree", self.DEFAULT_DEGREE)
+        self.wn_ref_line.position = params.get("wn_ref", self.DEFAULT_WN_REF)
 
     def parameters(self):
         parameters = super().parameters()
-        parameters["wn_ref"] = (
-            float(self.wn_ref_line.position)
-            if self.wn_ref_line is not None
-            else float(self.wn_ref)
-        )
+        parameters["wn_ref"] = float(self.wn_ref_line.position)
         return parameters
 
-    @staticmethod
-    def createinstance(params):
-        degree = params.get("degree", 0.0)
-        wn_ref = params.get("wn_ref", 1000.0)
+    @classmethod
+    def createinstance(cls, params):
+        degree = float(params.get("degree", cls.DEFAULT_DEGREE))
+        wn_ref = float(params.get("wn_ref", cls.DEFAULT_WN_REF))
         return RotatePhasePreprocess(degree=degree, wn_ref=wn_ref)
-
-    def set_preview_data(self, data):
-        self.preview_data = data
 
 
 preprocess_editors.register(RotatePhaseEditor, 126)
