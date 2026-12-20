@@ -37,6 +37,7 @@ Preprocessing Methods
 - Gaussian smoothing: apply Gaussian smoothing.
 - Savitzky-Golay Filter: apply Savitzky-Golay filter.
 - Baseline Correction: correct the baseline
+- Rotate Phase: rotate phase spectra (in radians) by an angle that is proportional to the wavenumber. Set the angle in degrees and the reference wavenumber where it applies. Select _Constant shift_ to rotate by the same angle at all wavenumbers instead. The result is wrapped to the range from -π to π.
 - Normalize Spectra: apply normalization.
   - Vector normalization: calculates the L2 norm
   - Min-Max normalization: divides each spectra with its Y<sub>max</sub> - Y<sub>min</sub> range
