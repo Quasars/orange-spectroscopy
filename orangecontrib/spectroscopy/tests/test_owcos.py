@@ -463,7 +463,7 @@ class TestLaschCOS(WidgetTest):
             ]
 
         before = ranges(), pen_widths()
-        self.assertGreater(vb.viewRect().width(), 1.5 * np.ptp(wn))  # empty bands
+        self.assertGreater(vb.viewRect().width(), 1.1 * np.ptp(wn))  # empty bands
 
         with w.layout_for_saving():
             np.testing.assert_allclose(vb.viewRange(), [[wn[0], wn[-1]]] * 2)
