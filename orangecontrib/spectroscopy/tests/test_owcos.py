@@ -4,6 +4,7 @@ import warnings
 
 import numpy
 import numpy as np
+import pyqtgraph as pg
 
 import Orange
 from Orange.widgets.tests.base import WidgetTest
@@ -13,8 +14,10 @@ from orangecontrib.spectroscopy.widgets.owcos import (
     PARETO_POWERS,
     PLOT_TYPES,
     REFERENCES,
+    SPACINGS,
     OWCos,
     calc_cos,
+    contour_levels,
     correlation_2d,
     dynamic_spectra,
     is_evenly_spaced,
@@ -334,3 +337,108 @@ class TestLaschCOS(WidgetTest):
                     numpy.testing.assert_array_equal(
                         loaded.metas.astype(float), out.metas
                     )
+
+    # --- display options, also added by Claude (AI) ---
+
+    def test_contour_levels(self):
+        numpy.testing.assert_allclose(contour_levels(6, 2), [2, 4, 6])
+        numpy.testing.assert_allclose(contour_levels(8, 2, "Logarithmic"), [8, 4, 2])
+        numpy.testing.assert_allclose(contour_levels(8, 0), [8])
+
+    def test_widget_display_options(self):
+        w = self.widget
+        self.send_signal(w.Inputs.data1, self.table(self.x))
+        self.send_signal(w.Inputs.data2, self.table(self.y))
+        matrix = self.get_output(w.Outputs.corr_matrix).X.copy()
+        combo = w.controls.iso_spacing
+        for i, spacing in enumerate(SPACINGS):
+            with self.subTest(spacing):
+                combo.setCurrentIndex(i)
+                combo.activated.emit(i)
+                w.grab()
+        w.controls.show_diagonal.click()
+        w.grab()
+        # display options do not change the output
+        numpy.testing.assert_array_equal(
+            self.get_output(w.Outputs.corr_matrix).X, matrix
+        )
+
+    def test_widget_diagonal(self):
+        w = self.widget
+        self.send_signal(w.Inputs.data1, self.table(self.x))
+        self.send_signal(w.Inputs.data2, self.table(self.y))
+        self.assertFalse(w.diagonal_plot.isVisible())
+        w.controls.show_diagonal.click()
+        m = w.cosmat[0]
+        curve = [
+            it for it in w.diagonal_plot.items if isinstance(it, pg.PlotCurveItem)
+        ][0]
+        numpy.testing.assert_array_equal(
+            curve.yData, [m[0, 0], m[1, 1], m[2, 2], m[3, 3]]
+        )
+
+        self.send_signal(w.Inputs.data2, self.table(self.y, start=2000))
+        # turned off and disabled for different wavenumbers
+        self.assertFalse(w.controls.show_diagonal.isChecked())
+        self.assertFalse(w.controls.show_diagonal.isEnabled())
+        self.assertFalse(w.diagonal_plot.isVisible())
+        self.send_signal(w.Inputs.data2, None)
+        self.assertTrue(w.controls.show_diagonal.isEnabled())
+        w.controls.show_diagonal.click()
+        self.assertTrue(w.diagonal_plot.isVisible())
+
+    def test_widget_crosshair_position(self):
+        w = self.widget
+        w.controls.show_diagonal.click()
+        self.send_signal(w.Inputs.data1, self.table(self.x))
+        w.grab()  # lays out the plots
+        self.assertFalse(w.label.isVisible())
+
+        def text_at(plot, x, y):
+            w.mouse_moved_viewhelpers(plot.vb.mapViewToScene(pg.Point(x, y)))
+            self.assertTrue(w.label.isVisible())
+            values = w.label.toPlainText().split()
+            return [None if v == "-" else round(float(v), 1) for v in values]
+
+        def middle(plot):
+            return plot.vb.viewRect().center()
+
+        self.assertEqual(text_at(w.cos2Dplot, 1001, 1002), [1001, 1002])
+        self.assertEqual(
+            text_at(w.top_plot, 1001, middle(w.top_plot).y()), [1001, None]
+        )
+        self.assertEqual(
+            text_at(w.left_plot, middle(w.left_plot).x(), 1002), [None, 1002]
+        )
+        self.assertEqual(
+            text_at(w.diagonal_plot, 1001, middle(w.diagonal_plot).y()), [1001, None]
+        )
+
+        # in the top right corner of the map
+        corner = w.cos2Dplot.vb.viewRect().bottomRight()
+        self.assertAlmostEqual(w.label.pos().x(), corner.x())
+        self.assertAlmostEqual(w.label.pos().y(), corner.y())
+
+        # not in saved images
+        w.hideitems_for_saving()
+        self.assertFalse(w.label.isVisible())
+        w.showitems()
+
+        text_at(w.cos2Dplot, 1001, 1002)
+        w.mouse_moved_viewhelpers(pg.Point(-100, -100))  # outside of plots
+        self.assertFalse(w.label.isVisible())
+
+    def test_widget_data_in_view(self):
+        w = self.widget
+
+        def assert_in_view():
+            w.grab()
+            for low, high in w.cos2Dplot.vb.viewRange():
+                self.assertLessEqual(low, 1000)
+                self.assertGreaterEqual(high, 1003)
+                self.assertLess(high - low, 30)
+
+        self.send_signal(w.Inputs.data1, self.table(self.x))
+        assert_in_view()
+        w.controls.show_diagonal.click()
+        assert_in_view()

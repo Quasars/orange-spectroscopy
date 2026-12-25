@@ -2,6 +2,7 @@ import numpy as np
 import pyqtgraph as pg
 import colorcet
 from AnyQt.QtCore import QRectF, Qt
+from AnyQt.QtGui import QFontDatabase
 
 from pyqtgraph import LabelItem
 
@@ -153,6 +154,17 @@ def correlation_2d(series1, series2, cos_type="Synchronous"):
     raise ValueError(f"Unknown 2D correlation type: {cos_type}")
 
 
+# Isocurve spacing. The setting stores the position: only append new items.
+SPACINGS = ("Linear", "Logarithmic")
+
+
+def contour_levels(maximum, number, spacing="Linear"):
+    """Positive contour levels, always including the maximum."""
+    if spacing == "Logarithmic":
+        return maximum / 2.0 ** np.arange(number + 1)
+    return np.linspace(0, maximum, number + 2)[1:]
+
+
 def is_evenly_spaced(wavenumbers):
     """True if sorted wavenumbers are within a tenth of a step from an even grid."""
     even, step = np.linspace(
@@ -299,9 +311,13 @@ class OWCos(OWWidget):
     pareto_power = settings.Setting(1)
     reference = settings.Setting(0)
     isonum = settings.Setting(5)
+    iso_spacing = settings.Setting(0)
+    show_diagonal = settings.Setting(False)
     visual_settings = settings.Setting({}, schema_only=True)
 
     # autocommit = settings.Setting(True)
+
+    SPECTRA_COLORS = {"First": "#0072B2", "Mean": "#FF0000", "Last": "#000000"}
 
     want_main_area = True
     resizing_enabled = True
@@ -356,19 +372,36 @@ class OWCos(OWWidget):
             callback=self.commit,
         )
 
+        box = gui.vBox(self.controlArea, "Isocurves")
         self.isocurve_spin = gui.spin(
-            self.controlArea,
+            box,
             self,
             "isonum",
             minv=0,
             maxv=9,
             step=1,
             label="Number of curves",
-            box="Isocurves",
+            callback=self.plotCOS,
+        )
+        gui.comboBox(
+            box,
+            self,
+            "iso_spacing",
+            label="Spacing",
+            items=SPACINGS,
+            orientation=Qt.Horizontal,
+            callback=self.plotCOS,
+        )
+        self.diagonal_cb = gui.checkBox(
+            self.controlArea,
+            self,
+            "show_diagonal",
+            "Show diagonal spectrum",
+            box="Display",
+            tooltip="Available when both inputs have the same wavenumbers",
             callback=self.plotCOS,
         )
         gui.rubber(self.controlArea)
-        self.cursorPos = gui.label(self.controlArea, self, "", box="Crosshair")
 
         # plotting
         crosspen = pg.mkPen(color=(155, 155, 155), width=0.7)
@@ -409,6 +442,16 @@ class OWCos(OWWidget):
         self.vLine = pg.InfiniteLine(angle=90, movable=False, pen=crosspen)
         self.hLine = pg.InfiniteLine(angle=0, movable=False, pen=crosspen)
         self.vLine.setZValue(1000)
+        # crosshair position in the top right corner, as in the Spectra widget
+        # the anchor is outside of the text to keep it away from the axes
+        self.label = pg.TextItem(
+            "", color=(0, 0, 0), anchor=(1.08, -0.4), fill="#FFFFFFBB"
+        )
+        font = QFontDatabase.systemFont(QFontDatabase.FixedFont)
+        font.setPointSizeF(font.pointSizeF() * 1.25)
+        self.label.setFont(font)
+        self.label.setZValue(100000)
+        self.label.hide()
 
         # top spectrum plot
         self.top_plot = PlotItem(
@@ -467,6 +510,38 @@ class OWCos(OWWidget):
         self.left_hLine = pg.InfiniteLine(angle=0, movable=False, pen=crosspen)
         self.left_hLine.setZValue(1000)
 
+        # diagonal plot
+        self.diagonal_plot = PlotItem(
+            viewBox=COS2DViewBox(self),
+            axisItems={
+                "left": AxisItem("left"),
+                "bottom": AxisItem("bottom"),
+                "right": AxisItem("right"),
+                "top": AxisItem("top"),
+            },
+        )
+        ci.addItem(self.diagonal_plot, row=2, col=1)
+        for axis in ("left", "bottom", "right", "top"):
+            self.diagonal_plot.showAxis(axis)
+            self.diagonal_plot.getAxis(axis).setStyle(showValues=False)
+        self.diagonal_plot.vb.setMouseEnabled(x=True, y=False)
+        self.diagonal_plot.buttonsHidden = True
+        self.diagonal_plot.setXLink(self.cos2Dplot)
+        self.diagonal_vLine = pg.InfiniteLine(angle=90, movable=False, pen=crosspen)
+        self.diagonal_vLine.setZValue(1000)
+        self.diagonal_plot.hide()
+
+        # legend for the side plots, in the empty corner
+        self.legend = ci.addLabel(
+            "<br>".join(
+                f'<span style="color: {color}">{name}</span>'
+                for name, color in self.SPECTRA_COLORS.items()
+            ),
+            row=0,
+            col=0,
+        )
+        self.legend.hide()
+
         # colorbar
         self.cbarCOS = ImageColorLegend()
         ci.layout.addItem(self.cbarCOS, 1, 3, 1, 1, alignment=Qt.AlignLeft)
@@ -519,6 +594,7 @@ class OWCos(OWWidget):
         self.Warning.clear()
         self.cosmat = None
         self.corr_table = None
+        self.diagonal_cb.setEnabled(True)
 
         d1 = self.data1
         d2 = self.data2
@@ -548,6 +624,9 @@ class OWCos(OWWidget):
         d1, d2 = sort_data(d1), sort_data(d2)
         wn1, wn2 = getx(d1), getx(d2)
         same_wavenumbers = np.array_equal(wn1, wn2)
+        if not same_wavenumbers:
+            self.show_diagonal = False
+            self.diagonal_cb.setEnabled(False)
 
         cos_type = PLOT_TYPES[self.selector]
         if cos_type == "Pareto scaling":
@@ -571,6 +650,8 @@ class OWCos(OWWidget):
         self.corr_table = matrix_to_table(matrix, d1, d2)
 
     def mouse_moved_viewhelpers(self, pos):
+        self.label.hide()  # shown again if the cursor is on any of the plots
+
         if self.cos2Dplot.sceneBoundingRect().contains(pos):
             mousePoint = self.cos2Dplot.vb.mapSceneToView(pos)
             self.setCrosshairPos(mousePoint.x(), mousePoint.y())
@@ -583,22 +664,32 @@ class OWCos(OWWidget):
             mousePoint = self.top_plot.vb.mapSceneToView(pos)
             self.setCrosshairPos(mousePoint.x(), None)
 
+        if (
+            self.diagonal_plot.isVisible()
+            and self.diagonal_plot.sceneBoundingRect().contains(pos)
+        ):
+            mousePoint = self.diagonal_plot.vb.mapSceneToView(pos)
+            self.setCrosshairPos(mousePoint.x(), None)
+
     def setCrosshairPos(self, x, y):
         if x is not None:
             self.vLine.setPos(x)
             self.top_vLine.setPos(x)
+            self.diagonal_vLine.setPos(x)
 
         if y is not None:
             self.left_hLine.setPos(y)
             self.hLine.setPos(y)
 
-        x = 'None' if x is None else strdec(x, self.important_decimals[0])
-        y = 'None' if y is None else strdec(y, self.important_decimals[1])
+        x = "-" if x is None else strdec(x, self.important_decimals[0])
+        y = "-" if y is None else strdec(y, self.important_decimals[1])
 
-        self.cursorPos.setText(f"{x}, {y}")
+        self.label.setText(f"{x}  {y}")
+        self.label.show()
 
     def update_crosshair(self):
         self.important_decimals = pixel_decimals(self.cos2Dplot.vb)
+        self.label.setPos(self.cos2Dplot.vb.viewRect().bottomRight())
 
     def pareto_power_changed(self):
         self.selector = PLOT_TYPES.index("Pareto scaling")
@@ -607,12 +698,41 @@ class OWCos(OWWidget):
     def plot_type_change(self):
         self.commit()
 
+    def plot_diagonal(self):
+        self.diagonal_plot.clear()
+
+        show = self.cosmat is not None and self.show_diagonal
+        self.diagonal_plot.setVisible(show)
+        self.ci.layout.setRowStretchFactor(2, 1 if show else 0)
+        # a hidden plot would still take space
+        self.ci.layout.setRowMaximumHeight(2, 2**16 if show else 0)
+        if not show:
+            return
+
+        cosmat, _, _, wn1, _ = self.cosmat
+        ends = wn1[[0, -1]]
+        trace = np.diagonal(cosmat)
+
+        pen = pg.mkPen(color=(50, 50, 50), width=1)
+        self.cos2Dplot.addItem(pg.PlotCurveItem(ends, ends, pen=pen), ignoreBounds=True)
+        self.diagonal_plot.addItem(
+            pg.PlotCurveItem(wn1, trace, pen=pen, connect="finite"),
+            ignoreBounds=True,
+        )
+        self.diagonal_plot.addItem(
+            pg.InfiniteLine(0, angle=0, pen=pg.mkPen(color=(155, 155, 155), width=0.7)),
+            ignoreBounds=True,
+        )
+        self.diagonal_plot.addItem(self.diagonal_vLine, ignoreBounds=True)
+        if not np.isnan(trace).all():
+            low, high = min(np.nanmin(trace), 0), max(np.nanmax(trace), 0)
+            self.diagonal_plot.setYRange(low, high, padding=0.05)
+
     def plotCOS(self):
         self.cos2Dplot.clear()
         self.left_plot.clear()
         self.top_plot.clear()
-
-        p = pg.mkPen('r', width=2)
+        self.legend.setVisible(self.cosmat is not None)
 
         if self.cosmat is not None:
             cosmat, topSP, leftSP, topSPwn, leftSPwn = self.cosmat
@@ -626,14 +746,15 @@ class OWCos(OWWidget):
             self.cos2Dplot.addItem(COSimage)
             self.cos2Dplot.addItem(self.vLine, ignoreBounds=True)
             self.cos2Dplot.addItem(self.hLine, ignoreBounds=True)
+            self.cos2Dplot.addItem(self.label, ignoreBounds=True)
 
             # adding iso curves
             # TODO make this multi threaded because big images slow the widget down very much
             #   good example in owtranspose
-            levels = np.linspace(start=0, stop=level_max, num=self.isonum + 2)
+            levels = contour_levels(level_max, self.isonum, SPACINGS[self.iso_spacing])
             iso_pen_pos = pg.mkPen(color=(50, 50, 50), width=1)
             iso_pen_neg = pg.mkPen(color=(50, 50, 50), width=1, style=Qt.DashLine)
-            for level in levels[1:]:
+            for level in levels:
                 ic = pg.IsocurveItem(data=cosmat, level=level, pen=iso_pen_pos)
                 ic.setParentItem(COSimage)
                 ic = pg.IsocurveItem(data=cosmat, level=-level, pen=iso_pen_neg)
@@ -661,7 +782,8 @@ class OWCos(OWWidget):
                 )
                 self.left_plot.addItem(pt, ignoreBounds=True)
 
-            self.left_plot.plot(leftSP.mean(axis=0), leftSPwn, pen=p)
+            for s, color in self.highlighted_spectra(leftSP):
+                self.left_plot.plot(s, leftSPwn, pen=pg.mkPen(color, width=4))
             self.left_plot.addItem(self.left_hLine)
 
             self.left_plot.setXRange(np.nanmin(leftSP), np.nanmax(leftSP))
@@ -676,22 +798,36 @@ class OWCos(OWWidget):
                 )
                 self.top_plot.addItem(pt, ignoreBounds=True)
 
-            self.top_plot.plot(topSPwn, topSP.mean(axis=0), pen=p)
+            for s, color in self.highlighted_spectra(topSP):
+                self.top_plot.plot(topSPwn, s, pen=pg.mkPen(color, width=4))
             self.top_plot.addItem(self.top_vLine)
 
             self.top_plot.setYRange(np.nanmin(topSP), np.nanmax(topSP))
 
+        self.plot_diagonal()
+
+    def highlighted_spectra(self, spectra):
+        colors = self.SPECTRA_COLORS
+        return (
+            (spectra[0], colors["First"]),
+            (spectra[-1], colors["Last"]),
+            (spectra.mean(axis=0), colors["Mean"]),
+        )
+
     def hideitems_for_saving(self):
+        self.label.hide()  # until the next mouse move
         self.hLine.hide()
         self.vLine.hide()
         self.left_hLine.hide()
         self.top_vLine.hide()
+        self.diagonal_vLine.hide()
 
     def showitems(self):
         self.hLine.show()
         self.vLine.show()
         self.left_hLine.show()
         self.top_vLine.show()
+        self.diagonal_vLine.show()
 
     def save_graph(self):
         try:
