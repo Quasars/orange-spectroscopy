@@ -37,12 +37,13 @@ def sort_data(data):
 #   https://github.com/hughesadam87/scikit-spectra/tree/master/skspec
 #   also verify with corr2D R package  / doi: 10.18637/jss.v090.i03
 def calc_cos(table1, table2):
+    """Synchronous and asynchronous correlation, with mean spectra subtracted."""
     # TODO make selection in panel for dynamic / static (subtract mean)
     table1 = sort_data(table1)
     table2 = sort_data(table2)
 
-    series1 = table1.X - table1.X.mean()
-    series2 = table2.X - table2.X.mean()
+    series1 = table1.X - table1.X.mean(axis=0)
+    series2 = table2.X - table2.X.mean(axis=0)
 
     sync = series1.T @ series2 / (len(series1) - 1)
 
