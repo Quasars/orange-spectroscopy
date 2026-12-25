@@ -1,10 +1,13 @@
 import os
 import tempfile
 import warnings
+from unittest.mock import patch
 
 import numpy
 import numpy as np
 import pyqtgraph as pg
+from AnyQt.QtCore import Qt
+from AnyQt.QtTest import QTest
 
 import Orange
 from Orange.widgets.tests.base import WidgetTest
@@ -427,6 +430,146 @@ class TestLaschCOS(WidgetTest):
         text_at(w.cos2Dplot, 1001, 1002)
         w.mouse_moved_viewhelpers(pg.Point(-100, -100))  # outside of plots
         self.assertFalse(w.label.isVisible())
+
+    # replace only the system's window, so that Orange's code around it is tested
+    FILE_DIALOG = "orangewidget.utils.filedialogs.QFileDialog.getSaveFileName"
+
+    class NoSettings:
+        def value(self, _key, default):
+            return default
+
+        def setValue(self, *_):
+            pass
+
+    def test_widget_save_graph(self):
+        w = self.widget
+        w.resize(1200, 600)
+        w.show()  # hidden widgets do not resize their contents
+        self.send_signal(w.Inputs.data1, self.table(self.x))
+        for _ in range(3):  # lay out the plots
+            self.process_events()
+        vb = w.cos2Dplot.vb
+        wn = getx(w.data1)
+
+        def ranges():
+            plots = (w.cos2Dplot, w.top_plot, w.left_plot)
+            return [p.vb.viewRect() for p in plots], w.plotview.size()
+
+        def pen_widths():
+            return [
+                i.pen.widthF()
+                for i in w.plotview.scene().items()
+                if isinstance(i, pg.IsocurveItem)
+            ]
+
+        before = ranges(), pen_widths()
+        self.assertGreater(vb.viewRect().width(), 1.5 * np.ptp(wn))  # empty bands
+
+        with w.layout_for_saving():
+            np.testing.assert_allclose(vb.viewRange(), [[wn[0], wn[-1]]] * 2)
+            self.assertAlmostEqual(vb.width() / vb.height(), 1, delta=0.01)
+            self.assertFalse(w.vLine.isVisible())
+        self.assertEqual((ranges(), pen_widths()), before)
+
+        # keep the zoom
+        zoom = pg.QtCore.QRectF(wn[1], wn[1], wn[3] - wn[1], wn[2] - wn[1])
+        vb.setRange(zoom, padding=0)
+        shown = vb.viewRect() & pg.QtCore.QRectF(wn[0], wn[0], *[np.ptp(wn)] * 2)
+        with w.layout_for_saving():
+            np.testing.assert_allclose(
+                vb.viewRange(),
+                [[shown.left(), shown.right()], [shown.top(), shown.bottom()]],
+            )
+
+        with tempfile.TemporaryDirectory() as folder:
+            for ext in (".png", ".svg", ".pdf"):
+                path = os.path.join(folder, "map" + ext)
+
+                def dialog(_parent, _title, _dir, filters, *_, path=path, ext=ext):
+                    return path, next(f for f in filters.split(";;") if ext in f)
+
+                with (
+                    patch(self.FILE_DIALOG, dialog),
+                    patch("orangewidget.utils.saveplot.QSettings", self.NoSettings),
+                ):
+                    w.save_graph()
+                self.assertGreater(os.path.getsize(path), 0)
+            image = pg.QtGui.QImage(os.path.join(folder, "map.png"))
+            self.assertGreaterEqual(max(image.width(), image.height()), 4000)
+
+    def test_widget_rescale_window(self):
+        w = self.widget
+        vb = w.cos2Dplot.vb
+
+        def settle():
+            for _ in range(3):
+                self.process_events()
+
+        def click():
+            QTest.mouseClick(w.rescale_button, Qt.LeftButton)
+            settle()
+
+        w.show()  # hidden widgets do not resize their contents
+        settle()
+        self.assertFalse(w.rescale_button.isVisible())  # no data
+        self.send_signal(w.Inputs.data1, self.table(self.x))
+        wn = getx(w.data1)
+        for size in ((790, 400), (560, 700)):  # bands on the sides, above and below
+            with self.subTest(size=size):
+                w.resize(*size)
+                vb.setRange(w.map_rect(), padding=0)
+                settle()
+                self.assertTrue(w.rescale_button.isVisible())
+                self.assertEqual(w.rescale_button.pos(), pg.QtCore.QPoint(0, 0))
+                click()
+                self.assertFalse(w.rescale_button.isVisible())
+                pixel = 2 * np.ptp(wn) / vb.width()
+                np.testing.assert_allclose(
+                    vb.viewRange(), [[wn[0], wn[-1]]] * 2, atol=pixel
+                )
+
+        # zoomed inside of the map: no bands
+        zoom = pg.QtCore.QRectF(wn[1], wn[1], wn[2] - wn[1], wn[2] - wn[1])
+        vb.setRange(zoom, padding=0)
+        settle()
+        self.assertFalse(w.rescale_button.isVisible())
+
+    def test_widget_no_crosshair_in_images(self):
+        w = self.widget
+        self.send_signal(w.Inputs.data1, self.table(self.x))
+        w.grab()  # lays out the plots
+        crosshair = (
+            w.label,
+            w.vLine,
+            w.hLine,
+            w.top_vLine,
+            w.left_hLine,
+            w.diagonal_vLine,
+        )
+        visible = []
+
+        def write_image(*_):
+            visible.append([item.isVisible() for item in crosshair])
+
+        def move_mouse():
+            pos = w.cos2Dplot.vb.mapViewToScene(pg.Point(1001, 1002))
+            w.mouse_moved_viewhelpers(pos)
+            self.assertTrue(w.label.isVisible())
+
+        def dialog(_parent, _title, _dir, filters, *_):
+            move_mouse()  # also while the dialog is open
+            return "map.png", next(f for f in filters.split(";;") if ".png" in f)
+
+        with (
+            patch(self.FILE_DIALOG, dialog),
+            patch("orangewidget.utils.saveplot.QSettings", self.NoSettings),
+            patch("orangewidget.io.PngFormat.write_image", write_image),
+        ):
+            w.save_graph()
+            move_mouse()
+            w.copy_to_clipboard()
+        self.assertEqual(visible, [[False] * 6] * 2)
+        self.assertTrue(w.vLine.isVisible())
 
     def test_widget_data_in_view(self):
         w = self.widget

@@ -1,8 +1,11 @@
+from contextlib import contextmanager
+
 import numpy as np
 import pyqtgraph as pg
 import colorcet
-from AnyQt.QtCore import QRectF, Qt
-from AnyQt.QtGui import QFontDatabase
+from AnyQt.QtCore import QEvent, QRectF, QSize, Qt
+from AnyQt.QtGui import QFontDatabase, QIcon, QPen, QPixmap
+from AnyQt.QtWidgets import QApplication, QToolButton
 
 from pyqtgraph import LabelItem
 
@@ -15,6 +18,7 @@ from Orange.widgets.visualize.utils.plotutils import PlotItem, GraphicsView, Axi
 from Orange.widgets.widget import OWWidget, Msg, Input, Output
 from Orange.widgets import gui, settings
 
+from orangewidget.io import PngFormat
 from orangewidget.utils import saveplot
 from orangewidget.utils.visual_settings_dlg import VisualSettingsDialog
 from orangecontrib.spectroscopy.data import getx
@@ -281,6 +285,42 @@ class COS2DViewBox(InteractiveViewBox):
         return 0
 
 
+class FittedImageWriter:
+    """An Orange image writer that writes within the given layout."""
+
+    # not a subclass, because Orange would register it for all widgets
+    def __init__(self, writer, layout):
+        self.EXTENSIONS = writer.EXTENSIONS
+        self.DESCRIPTION = writer.DESCRIPTION
+        self.PRIORITY = writer.PRIORITY
+        self.writer = writer
+        self.layout = layout
+
+    def write(self, filename, view):
+        # other formats are vector graphics
+        with self.layout(high_resolution=issubclass(self.writer, PngFormat)):
+            self.writer.write(filename, view)
+
+
+# a dotted window that shrinks to the map
+RESCALE_ICON = b"""
+<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 24 24"
+     fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round"
+     stroke-linejoin="round">
+  <path d="M3 3 H21 V21 H3 Z" stroke-dasharray="0.01 3" stroke-width="1.8"/>
+  <rect x="3" y="11" width="10" height="10" fill="#FFFFFF"/>
+  <path d="M19.5 4.5 L15 9 M14.5 5.5 V9.5 H18.5"/>
+</svg>
+"""
+
+
+class COS2DGraphicsView(GraphicsView):
+    saving_ratio = None  # Orange's image writers take the resolution from the view
+
+    def devicePixelRatio(self):
+        return self.saving_ratio or super().devicePixelRatio()
+
+
 class OWCos(OWWidget):
     # Widget's name as displayed in the canvas
     name = "2D Correlation Plot"
@@ -316,6 +356,8 @@ class OWCos(OWWidget):
     visual_settings = settings.Setting({}, schema_only=True)
 
     # autocommit = settings.Setting(True)
+
+    SAVED_IMAGE_SIZE = 4000  # pixels, longer side
 
     SPECTRA_COLORS = {"First": "#0072B2", "Mean": "#FF0000", "Last": "#000000"}
 
@@ -406,11 +448,26 @@ class OWCos(OWWidget):
         # plotting
         crosspen = pg.mkPen(color=(155, 155, 155), width=0.7)
 
-        self.plotview = GraphicsView()
+        self.plotview = COS2DGraphicsView()
         self.ci = ci = pg.GraphicsLayout()
         self.plotview.scene().sigMouseMoved.connect(self.mouse_moved_viewhelpers)
 
         self.plotview.setCentralItem(ci)
+
+        # in the top left corner, only shown when there are empty bands;
+        # a widget over the view is not a part of saved images
+        self.rescale_button = QToolButton(self.plotview)
+        icon = QPixmap()
+        icon.loadFromData(RESCALE_ICON)
+        self.rescale_button.setIcon(QIcon(icon))
+        self.rescale_button.setIconSize(QSize(24, 24))
+        self.rescale_button.setStyleSheet(
+            "QToolButton { background: #BFBFBF; border: none; padding: 3px; }"
+        )
+        self.rescale_button.setToolTip("Rescale window")
+        self.rescale_button.setAccessibleName("Rescale window")
+        self.rescale_button.clicked.connect(self.rescale_window)
+        self.rescale_button.hide()
 
         ci.layout.setColumnStretchFactor(0, 1)
         ci.layout.setRowStretchFactor(0, 1)
@@ -569,7 +626,6 @@ class OWCos(OWWidget):
     #   a range on top or lef or a square on 2D plot
     # TODO - implement rescale Y after zoom
     # TODO make crosshair a black/white double line for better visibility
-    # TODO save images with higher resolution by default
     # TODO add ParameterSetter class for using the new fancy GUI
     # TODO optimize initial figure annotations
     # TODO rescale on connect/disconnect
@@ -690,6 +746,84 @@ class OWCos(OWWidget):
     def update_crosshair(self):
         self.important_decimals = pixel_decimals(self.cos2Dplot.vb)
         self.label.setPos(self.cos2Dplot.vb.viewRect().bottomRight())
+        self.rescale_button.setVisible(self.has_empty_bands())
+
+    def map_rect(self):
+        _, _, _, wn1, wn2 = self.cosmat
+        return QRectF(wn1[0], wn2[0], wn1[-1] - wn1[0], wn2[-1] - wn2[0])
+
+    def shown_map_rect(self):
+        shown = self.cos2Dplot.vb.viewRect() & self.map_rect()
+        return self.map_rect() if shown.isEmpty() else shown
+
+    def has_empty_bands(self):
+        vb = self.cos2Dplot.vb
+        if self.cosmat is None or not vb.width() or not vb.height():
+            return False
+        view = vb.viewRect()
+        # window sizes are whole pixels, so allow for small differences
+        dx, dy = 2 * view.width() / vb.width(), 2 * view.height() / vb.height()
+        return not self.map_rect().adjusted(-dx, -dy, dx, dy).contains(view)
+
+    def fit_view(self, shown, grow=False):
+        """Resize the view so that the map gets the proportions of the shown range."""
+        view, vb = self.plotview, self.cos2Dplot.vb
+        painted = False
+        # only a part of the change goes to the map, so approach gradually
+        for _ in range(20):
+            scales = vb.width() / shown.width(), vb.height() / shown.height()
+            scale = max(scales) if grow else min(scales)
+            extra_width = round(vb.width() - scale * shown.width())
+            extra_height = round(vb.height() - scale * shown.height())
+            if extra_width or extra_height:
+                view.resize(view.width() - extra_width, view.height() - extra_height)
+                painted = False
+            elif painted:
+                return True
+            else:
+                view.grab()  # axes adapt their widths to the numbers when painted
+                painted = True
+            self.ci.layout.activate()
+        return False
+
+    def rescale_window(self):
+        """Resize the window to remove empty bands around the map."""
+        if self.cosmat is None:
+            return
+        shown = self.shown_map_rect()
+        for _ in range(3):
+            self._resize_window_to_fit(shown)
+            # a scroll bar next to the controls can appear and take some space
+            QApplication.sendPostedEvents(None, QEvent.LayoutRequest)
+            self.cos2Dplot.vb.setRange(shown, padding=0)
+            if not self.has_empty_bands():
+                break
+
+    def _resize_window_to_fit(self, shown):
+        view, size = self.plotview, self.plotview.size()
+        around = self.size() - size  # everything in the window but the plots
+        smallest = self.minimumSizeHint().expandedTo(self.minimumSize()) - around
+
+        fits = self.fit_view(shown)
+        if not fits or view.size().expandedTo(smallest) != view.size():
+            # the window or plots can not shrink enough: enlarge the other side
+            view.resize(view.size().expandedTo(smallest))
+            self.ci.layout.activate()
+            self.fit_view(shown, grow=True)
+        new_size = view.size() + around
+        view.resize(size)
+        self.ci.layout.activate()
+
+        if self.isMaximized() or self.isFullScreen():
+            self.showNormal()
+        screen = self.screen().availableGeometry()
+        frame = self.frameGeometry().size() - self.size()
+        new_size = new_size.boundedTo(screen.size() - frame)
+        self.resize(new_size)
+        # keep the enlarged window on the screen
+        corner = screen.bottomRight() - self.frameGeometry().bottomRight()
+        if corner.x() < 0 or corner.y() < 0:
+            self.move(self.x() + min(corner.x(), 0), self.y() + min(corner.y(), 0))
 
     def pareto_power_changed(self):
         self.selector = PLOT_TYPES.index("Pareto scaling")
@@ -760,14 +894,7 @@ class OWCos(OWWidget):
                 ic = pg.IsocurveItem(data=cosmat, level=-level, pen=iso_pen_neg)
                 ic.setParentItem(COSimage)
 
-            COSimage.setRect(
-                QRectF(
-                    topSPwn.min(),
-                    leftSPwn.min(),
-                    (topSPwn.max() - topSPwn.min()),
-                    (leftSPwn.max() - leftSPwn.min()),
-                )
-            )
+            COSimage.setRect(self.map_rect())
 
             self.cbarCOS.set_range(-level_max, level_max)
             self.cbarCOS.set_colors(colors)
@@ -805,6 +932,7 @@ class OWCos(OWWidget):
             self.top_plot.setYRange(np.nanmin(topSP), np.nanmax(topSP))
 
         self.plot_diagonal()
+        self.update_crosshair()
 
     def highlighted_spectra(self, spectra):
         colors = self.SPECTRA_COLORS
@@ -829,12 +957,57 @@ class OWCos(OWWidget):
         self.top_vLine.show()
         self.diagonal_vLine.show()
 
-    def save_graph(self):
+    @contextmanager
+    def layout_for_saving(self, high_resolution=True):
+        """Fit the plots around the map, without empty bands."""
+        view, vb = self.plotview, self.cos2Dplot.vb
+        size, target_range = view.size(), vb.targetRect()
+        pens = []
         try:
+            if self.cosmat is not None:
+                shown = self.shown_map_rect()  # keep the zoom
+                if self.fit_view(shown):
+                    # sizes are whole pixels: stretch over the remaining fraction
+                    vb.setAspectLocked(False)
+                    vb.setRange(shown, padding=0)
             self.hideitems_for_saving()
-            saveplot.save_plot(self.plotview, self.graph_writers)
+            if high_resolution:
+                screen_ratio = view.devicePixelRatio()
+                view.saving_ratio = max(
+                    screen_ratio,
+                    self.SAVED_IMAGE_SIZE / max(view.width(), view.height()),
+                )
+                # widths of curves are in pixels: keep their look from the screen
+                for item in view.scene().items():
+                    if isinstance(item, pg.PlotCurveItem):
+                        pens.append((item, item.opts["pen"]))
+                    elif isinstance(item, (pg.IsocurveItem, pg.InfiniteLine)):
+                        pens.append((item, item.pen))
+                for item, pen in pens:
+                    pen = QPen(pen)
+                    pen.setWidthF(pen.widthF() * view.saving_ratio / screen_ratio)
+                    item.setPen(pen)
+            yield
         finally:
+            for item, pen in pens:
+                item.setPen(pen)
+            view.saving_ratio = None
+            view.resize(size)
+            self.ci.layout.activate()
+            vb.setAspectLocked(True, ratio=1)
+            vb.setRange(target_range, padding=0)
             self.showitems()
+
+    def save_graph(self):
+        # writers change the layout only after the file dialog closes
+        writers = [
+            FittedImageWriter(w, self.layout_for_saving) for w in self.graph_writers
+        ]
+        saveplot.save_plot(self.plotview, writers)
+
+    def copy_to_clipboard(self):
+        with self.layout_for_saving():
+            super().copy_to_clipboard()
 
     def commit(self):
         self.calculate()
