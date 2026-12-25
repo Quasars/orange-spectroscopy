@@ -38,27 +38,140 @@ def sort_data(data):
 #   also verify with corr2D R package  / doi: 10.18637/jss.v090.i03
 def calc_cos(table1, table2):
     """Synchronous and asynchronous correlation, with mean spectra subtracted."""
-    # TODO make selection in panel for dynamic / static (subtract mean)
     table1 = sort_data(table1)
     table2 = sort_data(table2)
 
-    series1 = table1.X - table1.X.mean(axis=0)
-    series2 = table2.X - table2.X.mean(axis=0)
+    series1 = dynamic_spectra(table1.X)
+    series2 = dynamic_spectra(table2.X)
 
-    sync = series1.T @ series2 / (len(series1) - 1)
-
-    # Hilbert-Noda transformation matrix
-    i, j = np.ogrid[: len(series1), : len(series1)]
-
-    # TODO - We could use the code below after allowing numpy>2.0
-    # with np.errstate(divide='ignore'):
-    hn = np.where(i != j, 1 / (np.pi * (j - i)), 0)
-
-    # asynchronous correlation
-    asyn = series1.T @ hn @ series2 / (len(series1) - 1)
+    sync = correlation_2d(series1, series2, "Synchronous")
+    asyn = correlation_2d(series1, series2, "Asynchronous")
 
     return sync, asyn, series1, series2, getx(table1), getx(table2)
     # TODO handle non continuous data (after cut widget)
+
+
+# The 2D correlation types and reference spectra below follow mat2dcorr, a MATLAB
+# toolbox for 2D correlation analysis by Peter Lasch (version 1.05, CC-BY-NC).
+# Written from the formulas in its function twoDCOSY; the original code is at
+# http://www.peter-lasch.de/2dcorr/mat2dcorr.m
+COS_TYPES = (
+    "Synchronous",
+    "Asynchronous",
+    "Pearson scaling",
+    "Pareto scaling 0.75",
+    "Pareto scaling 0.50",
+    "Pareto scaling 0.25",
+    "Disrelation",
+    "Synchronous (FFT)",
+    "Asynchronous (FFT)",
+)
+
+# Choices in the widget. Settings store their positions: only append new items.
+REFERENCES = ("Mean spectrum", "First spectrum", "Last spectrum", "None")
+PLOT_TYPES = (
+    "Synchronous",
+    "Asynchronous",
+    "Synchronous (FFT)",
+    "Asynchronous (FFT)",
+    "Disrelation",
+    "Pearson scaling",
+    "Pareto scaling",
+)
+PARETO_POWERS = ("0.25", "0.50", "0.75")
+
+SCALING_POWERS = {
+    "Pearson scaling": 1,
+    "Pareto scaling 0.75": 0.75,
+    "Pareto scaling 0.50": 0.5,
+    "Pareto scaling 0.25": 0.25,
+}
+
+
+def dynamic_spectra(spectra, reference="Mean spectrum"):
+    """Subtract the reference spectrum from spectra (in rows)."""
+    if reference == "None":
+        return spectra
+    if reference == "Mean spectrum":
+        ref = spectra.mean(axis=0)
+    elif reference == "First spectrum":
+        ref = spectra[0]
+    elif reference == "Last spectrum":
+        ref = spectra[-1]
+    else:
+        raise ValueError(f"Unknown reference: {reference}")
+    # a rounding error in the mean of a constant column would be scaled up to 1
+    return np.where(np.ptp(spectra, axis=0) == 0, 0, spectra - ref)
+
+
+def matmul(a, b):
+    # numpy with Apple's Accelerate gives false warnings for valid products
+    with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
+        return a @ b
+
+
+def correlation_2d(series1, series2, cos_type="Synchronous"):
+    """2D correlation of dynamic spectra (in rows, ordered by perturbation).
+
+    Rows of the result belong to columns of series1, columns to those of series2.
+    """
+    n = len(series1)
+
+    if cos_type == "Synchronous":
+        return matmul(series1.T, series2) / (n - 1)
+
+    if cos_type == "Asynchronous":
+        # Hilbert-Noda transformation matrix
+        i, j = np.ogrid[:n, :n]
+        hn = np.divide(1, np.pi * (j - i), out=np.zeros((n, n)), where=i != j)
+        return matmul(matmul(series1.T, hn), series2) / (n - 1)
+
+    if cos_type in SCALING_POWERS:
+        power = SCALING_POWERS[cos_type]
+        scale1 = np.sqrt((series1**2).mean(axis=0)) ** power
+        scale2 = np.sqrt((series2**2).mean(axis=0)) ** power
+        # columns without any variation correlate with nothing: keep them at 0
+        scale1[scale1 == 0] = 1
+        scale2[scale2 == 0] = 1
+        # Pearson coefficients need n to stay within [-1, 1]
+        norm = n if cos_type == "Pearson scaling" else n - 1
+        return matmul((series1 / scale1).T, series2 / scale2) / norm
+
+    if cos_type == "Disrelation":
+        # only defined when both series have the same wavenumbers
+        cross = matmul(series1.T, series2)
+        diagonal = np.diagonal(cross)
+        squared = np.outer(diagonal, diagonal) - cross**2
+        return np.sqrt(np.maximum(squared, 0)) / (n - 1)
+
+    if cos_type in ("Synchronous (FFT)", "Asynchronous (FFT)"):
+        ft1 = np.fft.rfft(series1, axis=0)
+        ft2 = np.fft.rfft(series2, axis=0)
+        corr = 2 * matmul(ft1.T, ft2.conj()) / n**2
+        return corr.real if cos_type == "Synchronous (FFT)" else corr.imag
+
+    raise ValueError(f"Unknown 2D correlation type: {cos_type}")
+
+
+def is_evenly_spaced(wavenumbers):
+    """True if sorted wavenumbers are within a tenth of a step from an even grid."""
+    even, step = np.linspace(
+        wavenumbers[0], wavenumbers[-1], len(wavenumbers), retstep=True
+    )
+    return len(wavenumbers) < 3 or np.abs(wavenumbers - even).max() <= 0.1 * step
+
+
+def matrix_to_table(matrix, data1, data2):
+    """Table laid out as the plot: Data 1 in columns, Data 2 in rows."""
+    domain = Orange.data.Domain(
+        [Orange.data.ContinuousVariable(a.name) for a in data1.domain.attributes],
+        metas=[Orange.data.ContinuousVariable("Data 2 wavenumber")],
+    )
+    table = Orange.data.Table.from_numpy(
+        domain, matrix.T, metas=getx(data2).reshape(-1, 1)
+    )
+    table.name = "2D correlation matrix"
+    return table
 
 
 class ParameterSetter(CommonParameterSetter):
@@ -173,16 +286,18 @@ class OWCos(OWWidget):
         data2 = Input("Data 2", Orange.data.Table, default=True)
 
     class Outputs:
-        # TODO implement outputting the matrix
-        corr_matrix = Output(
-            "2D correlation matrix", Orange.misc.DistMatrix, dynamic=False
-        )
+        corr_matrix = Output("2D correlation matrix", Orange.data.Table, dynamic=False)
 
     class Error(OWWidget.Error):
         empty_data = Msg("Input data is empty.")
+        different_lengths = Msg("Inputs have different numbers of spectra ({} and {}).")
+        too_few_spectra = Msg("At least two spectra are needed.")
+        different_wavenumbers = Msg("Disrelation needs inputs with equal wavenumbers.")
 
     settingsHandler = settings.DomainContextHandler()
     selector = settings.Setting(0)
+    pareto_power = settings.Setting(1)
+    reference = settings.Setting(0)
     isonum = settings.Setting(5)
     visual_settings = settings.Setting({}, schema_only=True)
 
@@ -193,6 +308,13 @@ class OWCos(OWWidget):
 
     class Warning(OWWidget.Warning):
         nodata = Msg("No useful data on input!")
+        uneven_wavenumbers = Msg(
+            "Wavenumbers are not evenly spaced: positions in the map are inexact. "
+            "Use Interpolate first."
+        )
+        missing_values = Msg(
+            "Data has missing values: the map is incomplete. Use Interpolate first."
+        )
 
     def __init__(self):
         super().__init__()
@@ -200,18 +322,40 @@ class OWCos(OWWidget):
         VisualSettingsDialog(self, self.parameter_setter.initial_settings)
 
         self.cosmat = None
+        self.corr_table = None
         self.data1 = None
         self.data2 = None
 
         # control area
-        gui.radioButtons(
+        radios = gui.radioButtons(
             self.controlArea,
             self,
             "selector",
-            btnLabels=("Synchronous", "Asynchronous"),
             box="Plot type",
-            callback=self.plotCOS,
+            callback=self.commit,
         )
+        for plot_type in PLOT_TYPES:
+            if plot_type != "Pareto scaling":
+                gui.appendRadioButton(radios, plot_type)
+                continue
+            line = gui.hBox(radios)
+            gui.appendRadioButton(radios, plot_type, insertInto=line)
+            gui.comboBox(
+                line,
+                self,
+                "pareto_power",
+                items=PARETO_POWERS,
+                callback=self.pareto_power_changed,
+            )
+        gui.comboBox(
+            self.controlArea,
+            self,
+            "reference",
+            items=REFERENCES,
+            box="Reference",
+            callback=self.commit,
+        )
+
         self.isocurve_spin = gui.spin(
             self.controlArea,
             self,
@@ -368,9 +512,13 @@ class OWCos(OWWidget):
         self.visual_settings[key] = value
 
     def handleNewSignals(self):
-        self.cos2Dplot.clear()
-        self.Error.empty_data.clear()
+        self.commit()
+
+    def calculate(self):
+        self.Error.clear()
+        self.Warning.clear()
         self.cosmat = None
+        self.corr_table = None
 
         d1 = self.data1
         d2 = self.data2
@@ -389,10 +537,38 @@ class OWCos(OWWidget):
             or np.all(np.isnan(d2.X))
         ):
             self.Error.empty_data()
-        else:
-            self.cosmat = calc_cos(d1, d2)
+            return
+        if len(d1) != len(d2):
+            self.Error.different_lengths(len(d1), len(d2))
+            return
+        if len(d1) < 2:
+            self.Error.too_few_spectra()
+            return
 
-        self.commit()
+        d1, d2 = sort_data(d1), sort_data(d2)
+        wn1, wn2 = getx(d1), getx(d2)
+        same_wavenumbers = np.array_equal(wn1, wn2)
+
+        cos_type = PLOT_TYPES[self.selector]
+        if cos_type == "Pareto scaling":
+            cos_type += " " + PARETO_POWERS[self.pareto_power]
+        if cos_type == "Disrelation" and not same_wavenumbers:
+            self.Error.different_wavenumbers()
+            return
+
+        reference = REFERENCES[self.reference]
+        matrix = correlation_2d(
+            dynamic_spectra(d1.X, reference), dynamic_spectra(d2.X, reference), cos_type
+        )
+        if not (is_evenly_spaced(wn1) and is_evenly_spaced(wn2)):
+            self.Warning.uneven_wavenumbers()
+        if np.isnan(d1.X).any() or np.isnan(d2.X).any():
+            self.Warning.missing_values()
+            if np.isnan(matrix).all():
+                return  # nothing to show
+
+        self.cosmat = matrix, d1.X, d2.X, wn1, wn2
+        self.corr_table = matrix_to_table(matrix, d1, d2)
 
     def mouse_moved_viewhelpers(self, pos):
         if self.cos2Dplot.sceneBoundingRect().contains(pos):
@@ -424,6 +600,10 @@ class OWCos(OWWidget):
     def update_crosshair(self):
         self.important_decimals = pixel_decimals(self.cos2Dplot.vb)
 
+    def pareto_power_changed(self):
+        self.selector = PLOT_TYPES.index("Pareto scaling")
+        self.commit()
+
     def plot_type_change(self):
         self.commit()
 
@@ -435,17 +615,13 @@ class OWCos(OWWidget):
         p = pg.mkPen('r', width=2)
 
         if self.cosmat is not None:
-            cosmat = self.cosmat[self.selector]
-            topSP = self.cosmat[2]
-            leftSP = self.cosmat[3]
-            topSPwn = self.cosmat[4]
-            leftSPwn = self.cosmat[5]
+            cosmat, topSP, leftSP, topSPwn, leftSPwn = self.cosmat
 
+            colors = np.array(colorcet.diverging_bwr_40_95_c42) * 255
             COSimage = pg.ImageItem(image=cosmat)
-            COSimage.setLevels(
-                [-1 * np.absolute(cosmat).max(), np.absolute(cosmat).max()]
-            )
-            COSimage.setLookupTable(np.array(colorcet.diverging_bwr_40_95_c42) * 255)
+            level_max = np.nanmax(np.absolute(cosmat))
+            COSimage.setLevels([-level_max, level_max])
+            COSimage.setLookupTable(colors)
 
             self.cos2Dplot.addItem(COSimage)
             self.cos2Dplot.addItem(self.vLine, ignoreBounds=True)
@@ -454,7 +630,6 @@ class OWCos(OWWidget):
             # adding iso curves
             # TODO make this multi threaded because big images slow the widget down very much
             #   good example in owtranspose
-            level_max = np.max([np.abs(np.min(cosmat)), np.abs(np.max(cosmat))])
             levels = np.linspace(start=0, stop=level_max, num=self.isonum + 2)
             iso_pen_pos = pg.mkPen(color=(50, 50, 50), width=1)
             iso_pen_neg = pg.mkPen(color=(50, 50, 50), width=1, style=Qt.DashLine)
@@ -473,10 +648,8 @@ class OWCos(OWWidget):
                 )
             )
 
-            self.cbarCOS.set_range(
-                -1 * np.nanmax(np.absolute(cosmat)), np.nanmax(np.absolute(cosmat))
-            )
-            self.cbarCOS.set_colors(np.array(colorcet.diverging_bwr_40_95_c42) * 255)
+            self.cbarCOS.set_range(-level_max, level_max)
+            self.cbarCOS.set_colors(colors)
 
             left_indices = np.linspace(
                 0, len(leftSP) - 1, min(100, len(leftSP)), dtype=int
@@ -491,7 +664,7 @@ class OWCos(OWWidget):
             self.left_plot.plot(leftSP.mean(axis=0), leftSPwn, pen=p)
             self.left_plot.addItem(self.left_hLine)
 
-            self.left_plot.setXRange(np.min(leftSP), np.max(leftSP))
+            self.left_plot.setXRange(np.nanmin(leftSP), np.nanmax(leftSP))
 
             top_indices = np.linspace(
                 0, len(topSP) - 1, min(100, len(topSP)), dtype=int
@@ -506,7 +679,7 @@ class OWCos(OWWidget):
             self.top_plot.plot(topSPwn, topSP.mean(axis=0), pen=p)
             self.top_plot.addItem(self.top_vLine)
 
-            self.top_plot.setYRange(np.min(topSP), np.max(topSP))
+            self.top_plot.setYRange(np.nanmin(topSP), np.nanmax(topSP))
 
     def hideitems_for_saving(self):
         self.hLine.hide()
@@ -528,7 +701,9 @@ class OWCos(OWWidget):
             self.showitems()
 
     def commit(self):
+        self.calculate()
         self.plotCOS()
+        self.Outputs.corr_matrix.send(self.corr_table)
 
 
 if __name__ == "__main__":  # pragma: no cover
