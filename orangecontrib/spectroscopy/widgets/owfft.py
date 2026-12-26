@@ -610,8 +610,8 @@ class OWFFT(OWWidget):
         phases = np.vstack(phases)
 
         if self.limit_output is True:
-            wavenumbers, spectra = self.limit_range(wavenumbers, spectra)
             _, phases = self.limit_range(wavenumbers, phases)
+            wavenumbers, spectra = self.limit_range(wavenumbers, spectra)
 
         wavenumbers_domain = Domain(
             [ContinuousVariable.make(f"{w}") for w in wavenumbers],

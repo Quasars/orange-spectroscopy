@@ -154,6 +154,31 @@ class TestOWFFT(WidgetTest):
             phases.X[0, 396:399], (2.61539453, 2.65495979, 2.72814989)
         )
 
+    def test_complex_limit_output(self):
+        """Limited spectra and phases have to match the same region of the full output"""
+        self.widget.limit_output = False
+        self.send_signal(self.widget.Inputs.data, self.ifg_gsf)
+        self.commit_and_wait()
+        full = [
+            self.get_output(self.widget.Outputs.spectra),
+            self.get_output(self.widget.Outputs.phases),
+        ]
+
+        self.widget.limit_output = True
+        self.widget.out_limit1, self.widget.out_limit2 = 500, 2000
+        self.widget.setting_changed()
+        self.commit_and_wait()
+        limited = [
+            self.get_output(self.widget.Outputs.spectra),
+            self.get_output(self.widget.Outputs.phases),
+        ]
+
+        x = getx(full[0])
+        region = (x >= 500) & (x < 2000)
+        for f, l in zip(full, limited):
+            np.testing.assert_allclose(getx(l), x[region])
+            np.testing.assert_allclose(l.X, f.X[:, region])
+
     def test_complex_custom_zpd(self):
         """Complex FFT uses the custom zpd value"""
         self.widget.limit_output = False
