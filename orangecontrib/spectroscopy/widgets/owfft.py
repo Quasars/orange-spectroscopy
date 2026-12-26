@@ -596,8 +596,13 @@ class OWFFT(OWWidget):
             phase_corr=self.phase_corr,
             peak_search=self.peak_search,
         )
+        zpd = None if self.peak_search_enable else self.zpd1
         for row in ifg_data:
-            spectrum_out, phase_out, wavenumbers = fft_single(row, zpd=None)
+            try:
+                spectrum_out, phase_out, wavenumbers = fft_single(row, zpd=zpd)
+            except ValueError as e:
+                self.Error.fft_error(e)
+                return
             spectra.append(spectrum_out)
             phases.append(phase_out)
 
