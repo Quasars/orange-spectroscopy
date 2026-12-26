@@ -130,7 +130,7 @@ class TestOWFFT(WidgetTest):
 
         self.widget.zff = 2  # 2**2 = 4
         self.widget.limit_output = False
-        self.widget.peak_search = 1  # MINIMUM
+        self.widget.peak_search = 0  # MAXIMUM
         self.widget.apod_func = 0  # boxcar
 
         self.send_signal(self.widget.Inputs.data, self.ifg_gsf)
@@ -153,6 +153,16 @@ class TestOWFFT(WidgetTest):
         np.testing.assert_allclose(
             phases.X[0, 396:399], (2.61539453, 2.65495979, 2.72814989)
         )
+
+    def test_complex_peak_search_enabled(self):
+        """Peak search type can be chosen for complex interferograms"""
+        self.send_signal(self.widget.Inputs.data, self.ifg_gsf)
+        self.assertTrue(self.widget.complexfft)
+        self.assertTrue(self.widget.controls.peak_search.isEnabled())
+        self.widget.controls.peak_search_enable.click()
+        self.assertFalse(self.widget.controls.peak_search.isEnabled())
+        self.widget.controls.peak_search_enable.click()
+        self.assertTrue(self.widget.controls.peak_search.isEnabled())
 
     def test_migrate_HeNe(self):
         settings = {"dx_HeNe": False}
