@@ -175,7 +175,7 @@ class TestOWFFT(WidgetTest):
 
         x = getx(full[0])
         region = (x >= 500) & (x < 2000)
-        for f, l in zip(full, limited):
+        for f, l in zip(full, limited, strict=True):
             np.testing.assert_allclose(getx(l), x[region])
             np.testing.assert_allclose(l.X, f.X[:, region])
 
