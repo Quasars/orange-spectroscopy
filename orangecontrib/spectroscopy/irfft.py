@@ -40,7 +40,8 @@ def find_zpd(ifg, peak_search):
     Find the zero path difference (zpd) position.
 
     Args:
-        ifg (np.array): 1D array with a single interferogram
+        ifg (np.array): 1D array with a single interferogram. The magnitude
+            is searched if it is complex.
         peak_search (IntEnum): One of peak search functions:
             <PeakSearch.MAXIMUM: 0>         : Maximum value
             <PeakSearch.MINIMUM: 1>         : Minumum value
@@ -49,6 +50,9 @@ def find_zpd(ifg, peak_search):
     Returns:
         zpd: The index of zpd in ifg array.
     """
+    if np.iscomplexobj(ifg):
+        ifg = np.abs(ifg)
+
     if peak_search == PeakSearch.MAXIMUM:
         return ifg.argmax()
     elif peak_search == PeakSearch.MINIMUM:

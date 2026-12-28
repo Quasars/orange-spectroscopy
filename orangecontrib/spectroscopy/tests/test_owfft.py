@@ -130,7 +130,7 @@ class TestOWFFT(WidgetTest):
 
         self.widget.zff = 2  # 2**2 = 4
         self.widget.limit_output = False
-        self.widget.peak_search = 1  # MINIMUM
+        self.widget.peak_search = 0  # MAXIMUM
         self.widget.apod_func = 0  # boxcar
 
         self.send_signal(self.widget.Inputs.data, self.ifg_gsf)
@@ -153,6 +153,82 @@ class TestOWFFT(WidgetTest):
         np.testing.assert_allclose(
             phases.X[0, 396:399], (2.61539453, 2.65495979, 2.72814989)
         )
+
+    def test_complex_limit_output(self):
+        """Limited spectra and phases have to match the same region of the full output"""
+        self.widget.limit_output = False
+        self.send_signal(self.widget.Inputs.data, self.ifg_gsf)
+        self.commit_and_wait()
+        full = [
+            self.get_output(self.widget.Outputs.spectra),
+            self.get_output(self.widget.Outputs.phases),
+        ]
+
+        self.widget.limit_output = True
+        self.widget.out_limit1, self.widget.out_limit2 = 500, 2000
+        self.widget.setting_changed()
+        self.commit_and_wait()
+        limited = [
+            self.get_output(self.widget.Outputs.spectra),
+            self.get_output(self.widget.Outputs.phases),
+        ]
+
+        x = getx(full[0])
+        region = (x >= 500) & (x < 2000)
+        for f, l in zip(full, limited, strict=True):
+            np.testing.assert_allclose(getx(l), x[region])
+            np.testing.assert_allclose(l.X, f.X[:, region])
+
+    def test_complex_custom_zpd(self):
+        """Complex FFT uses the custom zpd value"""
+        self.widget.limit_output = False
+        self.widget.apod_func = irfft.ApodFunc.BOXCAR
+        self.send_signal(self.widget.Inputs.data, self.ifg_gsf)
+        self.commit_and_wait()
+        auto = self.get_output(self.widget.Outputs.phases)
+
+        ifg = self.ifg_gsf.X[0] * np.exp(self.ifg_gsf.X[1] * 1j)
+        zpd = int(irfft.find_zpd(ifg - ifg.mean(), irfft.PeakSearch.MAXIMUM))
+        self.widget.controls.peak_search_enable.click()
+        self.widget.zpd1 = zpd
+        self.widget.peak_search_changed()
+        self.commit_and_wait()
+        same = self.get_output(self.widget.Outputs.phases)
+        np.testing.assert_allclose(same.X, auto.X)
+
+        shift = 5
+        self.widget.zpd1 = zpd + shift
+        self.widget.peak_search_changed()
+        self.commit_and_wait()
+        shifted = self.get_output(self.widget.Outputs.phases)
+        # Moving the zpd adds a linear phase
+        n = 2 * (auto.X.shape[1] - 1)
+        ramp = 2 * np.pi * np.arange(auto.X.shape[1]) * shift / n
+        np.testing.assert_allclose(
+            np.exp(1j * shifted.X), np.exp(1j * (auto.X + ramp)), atol=1e-6
+        )
+
+    def test_complex_custom_zpd_out_of_range(self):
+        self.send_signal(self.widget.Inputs.data, self.ifg_gsf)
+        self.widget.controls.peak_search_enable.click()
+        self.widget.zpd1 = 5000
+        self.widget.peak_search_changed()
+        self.commit_and_wait()
+        self.assertTrue(self.widget.Error.fft_error.is_shown())
+        self.widget.zpd1 = 812
+        self.widget.peak_search_changed()
+        self.commit_and_wait()
+        self.assertFalse(self.widget.Error.fft_error.is_shown())
+
+    def test_complex_peak_search_enabled(self):
+        """Peak search type can be chosen for complex interferograms"""
+        self.send_signal(self.widget.Inputs.data, self.ifg_gsf)
+        self.assertTrue(self.widget.complexfft)
+        self.assertTrue(self.widget.controls.peak_search.isEnabled())
+        self.widget.controls.peak_search_enable.click()
+        self.assertFalse(self.widget.controls.peak_search.isEnabled())
+        self.widget.controls.peak_search_enable.click()
+        self.assertTrue(self.widget.controls.peak_search.isEnabled())
 
     def test_migrate_HeNe(self):
         settings = {"dx_HeNe": False}

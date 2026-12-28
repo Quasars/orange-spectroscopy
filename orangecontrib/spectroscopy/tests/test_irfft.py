@@ -52,6 +52,15 @@ class TestIRFFT(unittest.TestCase):
         np.testing.assert_array_equal(fft.spectrum, fft_stored.spectrum)
         np.testing.assert_array_equal(fft.phase, fft_stored.phase)
 
+    def test_peak_search_complex(self):
+        """Search the magnitude, whatever the arbitrary optical phase"""
+        magnitude = np.array([3.0, 2.0, 9.0, 1.0, 4.0])
+        for angle in (0, np.pi / 2, np.pi, 4):
+            ifg = magnitude * np.exp(1j * angle)
+            assert find_zpd(ifg, PeakSearch.MAXIMUM) == 2
+            assert find_zpd(ifg, PeakSearch.MINIMUM) == 3
+            assert find_zpd(ifg, PeakSearch.ABSOLUTE) == 2
+
     def test_peak_search(self):
         data = self.ifg_single.X[0]
         assert find_zpd(data, PeakSearch.MAXIMUM) == data.argmax()
